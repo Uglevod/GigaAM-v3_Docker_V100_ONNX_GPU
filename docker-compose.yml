@@ -1,0 +1,66 @@
+name: gigaam3
+
+x-asr-base: &asr-base
+  restart: unless-stopped
+  stop_grace_period: 20s
+  ports:
+    - "${ASR_BIND:-127.0.0.1}:${ASR_PORT:-8080}:8080"
+  volumes:
+    - type: bind
+      source: "${ASR_MODEL_DIR:-./model}"
+      target: /app/model
+      read_only: true
+  env_file:
+    - path: ./asr.env
+      required: false
+
+x-asr-env: &asr-env
+  ASR_API_MODE: "${ASR_API_MODE:-native}"
+  ASR_LANGUAGE: "${ASR_LANGUAGE:-ru}"
+  ASR_MAX_CONCURRENCY: "${ASR_MAX_CONCURRENCY:-4}"
+  ASR_MAX_STREAMS: "${ASR_MAX_STREAMS:-16}"
+  ASR_BODY_LIMIT_MB: "${ASR_BODY_LIMIT_MB:-64}"
+  ASR_REQ_TIMEOUT_SEC: "${ASR_REQ_TIMEOUT_SEC:-120}"
+  ASR_ORT_THREADS: "${ASR_ORT_THREADS:-8}"
+
+# Карта выбирается на уровне контейнера (device_ids): внутрь попадает только она
+# и нумеруется как 0. GPU_DEVICE в .env: 0 = GeForce RTX 3060, 1 = Tesla V100.
+x-gpu: &gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            device_ids: ["${GPU_DEVICE:-1}"]
+            capabilities: [gpu]
+
+services:
+  # Основной вариант: локальная сборка на CUDA 12.9 + ONNX Runtime CUDA 12.
+  # Работает и на Tesla V100 (sm_70), и на RTX 3060 (sm_86).
+  asr:
+    <<: [*asr-base, *gpu]
+    build:
+      context: .
+      dockerfile: Dockerfile.cuda12
+    image: gigaam-asr:cuda12
+    environment:
+      <<: *asr-env
+      ASR_CUDA_ASSIGNMENT_POLICY: "${ASR_CUDA_ASSIGNMENT_POLICY:-allow-unverified}"
+      CUDA_VISIBLE_DEVICES: "0"
+
+  # Официальный образ (CUDA 13, ONNX Runtime 1.29): только карты sm_75 и новее,
+  # для RTX 3060. На Tesla V100 падает с CUBLAS failure 8.
+  asr-cuda13:
+    <<: [*asr-base, *gpu]
+    profiles: ["cuda13"]
+    image: deerayltd/asr:${ASR_VERSION:-0.1.1}-cuda
+    environment:
+      <<: *asr-env
+      ASR_CUDA_ASSIGNMENT_POLICY: "${ASR_CUDA_ASSIGNMENT_POLICY:-allow-unverified}"
+      CUDA_VISIBLE_DEVICES: "0"
+
+  # Запасной вариант без GPU (ONNX Runtime CPU)
+  asr-cpu:
+    <<: *asr-base
+    profiles: ["cpu"]
+    image: deerayltd/asr:${ASR_VERSION:-0.1.1}-cpu

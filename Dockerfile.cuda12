@@ -1,0 +1,28 @@
+# Образ для Tesla V100 (Volta, sm_70): CUDA 12.9 + ONNX Runtime под CUDA 12.
+# Бинарник asr-serve и лицензии берутся из официального образа, меняется только
+# GPU-рантайм: CUDA 13 из 0.1.1-cuda не содержит кода для sm_70 (cuBLAS даёт
+# CUBLAS failure 8 при cublasCreate).
+#
+# Сборка: docker build -f Dockerfile.cuda12 -t gigaam-asr:cuda12 .
+# Требует vendor/ort-cuda12 (см. tools/extract_ort.py и fetch-all.sh --v100).
+FROM scratch AS ort12
+COPY vendor/ort-cuda12/ /lib/
+
+FROM nvidia/cuda:12.9.1-cudnn-runtime-ubuntu24.04
+
+RUN groupadd --gid 10001 gigaam \
+    && useradd --uid 10001 --gid gigaam --no-create-home --home-dir /app --shell /usr/sbin/nologin gigaam
+
+WORKDIR /app
+COPY --from=deerayltd/asr:0.1.1-cuda /app/asr-serve /app/asr-serve
+COPY --from=deerayltd/asr:0.1.1-cuda /usr/share/licenses/gigaam-v3-runtime/ /usr/share/licenses/gigaam-v3-runtime/
+
+COPY --from=ort12 /lib/ /app/ort/lib/
+
+ENV ASR_ENCODER_EP=cuda \
+    LD_LIBRARY_PATH=/app/ort/lib:/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64 \
+    ORT_DYLIB_PATH=/app/ort/lib/libonnxruntime.so.1.25.1
+
+EXPOSE 8080
+USER gigaam
+ENTRYPOINT ["/app/asr-serve", "--model", "/app/model", "--port", "8080"]
